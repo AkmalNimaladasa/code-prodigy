@@ -5,11 +5,26 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const pick = a => a[Math.random() * a.length | 0];
-const today = () => new Date().toLocaleDateString('en-CA');
+const dayKey = (off = 0) => { const d = new Date(); d.setDate(d.getDate() + off); return d.toLocaleDateString('en-CA'); };
+const today = () => dayKey(0);
+const daysBetween = (a, b) => { const p = s => { const [y, m, d] = String(s).split('-').map(Number); return Date.UTC(y, m - 1, d); }; return Math.round((p(b) - p(a)) / 864e5); };
 
 // ---------- state ----------
 const KEY = 'codeprodigy.v1';
-const S = Object.assign({ xp: 0, gems: 0, streak: 0, lastDay: null, done: {}, daily: {}, best: 0, sound: true, wrong: [], badges: [], perfect: 0, codeSolved: 0, freeze: 0, hat: null, hats: [], chests: [], chestDay: null, q: null }, JSON.parse(localStorage.getItem(KEY) || '{}'));
+const DEFAULTS = () => ({ xp: 0, gems: 0, streak: 0, lastDay: null, done: {}, daily: {}, best: 0, sound: true, wrong: [], badges: [], perfect: 0, codeSolved: 0, freeze: 0, hat: null, hats: [], chests: [], chestDay: null, q: null, labPaid: [] });
+// merge a saved/restored object onto defaults, fixing wrong types so a bad save can't brick the app
+function normalize(o) {
+  const d = DEFAULTS(), r = Object.assign(d, o && typeof o === 'object' && !Array.isArray(o) ? o : {});
+  ['xp', 'gems', 'streak', 'best', 'perfect', 'codeSolved', 'freeze'].forEach(k => { r[k] = Math.max(0, Math.floor(Number(r[k]))) || 0; });
+  ['wrong', 'badges', 'hats', 'chests', 'labPaid'].forEach(k => { if (!Array.isArray(r[k])) r[k] = []; });
+  ['done', 'daily'].forEach(k => { if (!r[k] || typeof r[k] !== 'object' || Array.isArray(r[k])) r[k] = {}; });
+  if (r.q && (typeof r.q !== 'object' || !Array.isArray(r.q.claimed) || !Array.isArray(r.q.pick))) r.q = null;
+  r.sound = r.sound !== false;
+  Object.keys(r).forEach(k => { if (k.startsWith('lab_') && Array.isArray(r[k])) r[k].forEach(i => { const pk = k + ':' + i; if (!r.labPaid.includes(pk)) r.labPaid.push(pk); }); });
+  return r;
+}
+let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
+const S = normalize(saved);
 const save = () => localStorage.setItem(KEY, JSON.stringify(S));
 const lvlOf = xp => Math.floor(Math.sqrt(xp / 40)) + 1;
 const lvlXp = l => 40 * (l - 1) * (l - 1);
@@ -17,12 +32,18 @@ const RANKS = [[1, 'Newbie 🐣'], [3, 'Script Kiddie 🧒'], [6, 'Junior Dev �
 const rankOf = l => RANKS.filter(r => l >= r[0]).pop()[1];
 const DAILY_GOAL = 50;
 
+// on open: if days were missed, spend one freeze per missed day or break the streak
+function checkStreak() {
+  if (!S.lastDay || !S.streak) return;
+  const gap = daysBetween(S.lastDay, today()); if (!(gap > 1)) return;
+  const missed = gap - 1;
+  if (S.freeze >= missed) { S.freeze -= missed; S.lastDay = dayKey(-1); toast(`🧊 Streak freeze used${missed > 1 ? ' ×' + missed : ''}!`); }
+  else S.streak = 0;
+}
+// on activity (finishing a lesson): extend the streak
 function touchStreak() {
   const t = today(); if (S.lastDay === t) return;
-  const y = new Date(Date.now() - 864e5).toLocaleDateString('en-CA');
-  if (S.lastDay === y) S.streak++;
-  else if (S.lastDay && S.freeze > 0) { S.freeze--; S.streak++; toast('🧊 Streak freeze used!'); }
-  else S.streak = 1;
+  S.streak = S.lastDay === dayKey(-1) ? S.streak + 1 : 1;
   S.lastDay = t; S.best = Math.max(S.best, S.streak);
 }
 
@@ -161,7 +182,7 @@ function checkBadges() {
 const loadScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Could not download ' + src + ' — check your internet (only needed once).')); document.head.appendChild(s); });
 let pyP, sqlP, babelP;
 function getPy() {
-  return pyP = pyP || loadScript('https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js').then(() => loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/' }));
+  return pyP = pyP || loadScript('https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js').then(() => loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/' })).catch(e => { pyP = null; throw e; });
 }
 async function runPy(code, tests) {
   const py = await getPy();
@@ -180,7 +201,7 @@ async function runPy(code, tests) {
 async function runJs(code, tests, ts) {
   let src = code + (tests ? '\n;' + tests : '');
   if (ts) {
-    babelP = babelP || loadScript('https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.4/babel.min.js');
+    babelP = babelP || loadScript('https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.4/babel.min.js').catch(e => { babelP = null; throw e; });
     await babelP;
     try { src = Babel.transform(src, { presets: ['typescript'], filename: 'main.ts' }).code; }
     catch (e) { return { ok: false, out: '', err: e.message.split('\n')[0] }; }
@@ -196,7 +217,7 @@ async function runJs(code, tests, ts) {
   } catch (e) { return { ok: false, out: logs.join('\n'), err: (e && e.name && e.name !== 'Error' ? e.name + ': ' : '') + (e && e.message || e) }; }
 }
 async function runSql(code, setup) {
-  sqlP = sqlP || loadScript('https://cdn.jsdelivr.net/npm/sql.js@1.11.0/dist/sql-wasm.js').then(() => initSqlJs({ locateFile: f => 'https://cdn.jsdelivr.net/npm/sql.js@1.11.0/dist/' + f }));
+  sqlP = sqlP || loadScript('https://cdn.jsdelivr.net/npm/sql.js@1.11.0/dist/sql-wasm.js').then(() => initSqlJs({ locateFile: f => 'https://cdn.jsdelivr.net/npm/sql.js@1.11.0/dist/' + f })).catch(e => { sqlP = null; throw e; });
   const SQL = await sqlP, db = new SQL.Database();
   try {
     db.run(setup); const r = db.exec(code); const last = r[r.length - 1];
@@ -209,7 +230,7 @@ async function runSql(code, setup) {
 // ---------- routing ----------
 let tab = 'learn';
 function render() {
-  touchStreak(); Q(); save();
+  checkStreak(); Q(); save();
   document.body.classList.remove('in-player');
   const h = location.hash.slice(1);
   if (h.startsWith('track/')) return renderTrack(h.slice(6));
@@ -331,6 +352,7 @@ function renderTrack(id) {
   const cur = $('.start-tag', root); if (cur) setTimeout(() => cur.parentElement.scrollIntoView({ block: 'center', behavior: 'smooth' }), 250);
 }
 function openChest(cid) {
+  if (S.chests.includes(cid)) return;
   const g = pick([15, 20, 25, 30, 40, 50]), xp = pick([0, 0, 20, 30]);
   S.chests.push(cid); S.gems += g; if (xp) { S.xp += xp; S.daily[today()] = (S.daily[today()] || 0) + xp; } save();
   const o = document.createElement('div'); o.className = 'modal';
@@ -344,14 +366,15 @@ let P = null;
 function findLesson(id) { for (const t of COURSE.tracks) for (const l of t.lessons) if (l.id === id) return [t, l]; return []; }
 function startLesson(id) {
   const [t, l] = findLesson(id); if (!l) return go('');
-  P = { t, l, items: l.items.map((it, i) => Object.assign({ _k: id + ':' + i }, it)), i: 0, combo: 0, maxCombo: 0, mistakes: 0, xp: 0, retry: [], t0: Date.now() };
+  P = { t, l, items: l.items.map((it, i) => Object.assign({ _k: id + ':' + i }, it)), i: 0, combo: 0, maxCombo: 0, mistakes: 0, right: 0, xp: 0, retry: [], t0: Date.now() };
   playItem();
 }
 function startReview() {
   const items = [];
+  S.wrong = S.wrong.filter(k => { const [lid, i] = String(k).split(':'); const l = findLesson(lid)[1]; return l && l.items[i] && l.items[i].t !== 'learn' && l.items[i].t !== 'lab'; }); save();
   S.wrong.slice(-15).forEach(k => { const [lid, i] = k.split(':'); const [t, l] = findLesson(lid); if (l && l.items[i]) items.push(Object.assign({ _k: k, _t: t }, l.items[i])); });
   if (!items.length) return go('');
-  P = { t: { name: 'Review', color: '#ce82ff', lang: 'py', id: 'review' }, l: { id: 'review', name: 'Mistake review' }, items: shuffle(items), i: 0, combo: 0, maxCombo: 0, mistakes: 0, xp: 0, retry: [], review: true, t0: Date.now() };
+  P = { t: { name: 'Review', color: '#ce82ff', lang: 'py', id: 'review' }, l: { id: 'review', name: 'Mistake review' }, items: shuffle(items), i: 0, combo: 0, maxCombo: 0, mistakes: 0, right: 0, xp: 0, retry: [], review: true, t0: Date.now() };
   playItem();
 }
 function playerShell(body, foot, mood = 'idle') {
@@ -397,7 +420,7 @@ const OOPS = ['Not quite', 'So close!', 'Oops — almost', 'Plot twist!'];
 function feedback(ok, it, extraHtml) {
   const f = $('#foot');
   if (ok) {
-    P.combo++; P.maxCombo = Math.max(P.maxCombo, P.combo); qInc('correct'); qInc('combo', P.combo);
+    P.combo++; P.right++; P.maxCombo = Math.max(P.maxCombo, P.combo); qInc('correct'); qInc('combo', P.combo);
     const gain = 10 + Math.min(P.combo - 1, 5) * 2; P.xp += gain;
     SFX.correct(); flash('good'); flyXP(`+${gain} XP`);
     if (P.combo >= 3) setTimeout(() => SFX.combo(P.combo), 180);
@@ -421,7 +444,7 @@ function feedback(ok, it, extraHtml) {
 }
 function pMC(it) {
   const order = shuffle(it.o.map((o, i) => i));
-  const r = playerShell(`<div class="card pop">${tagHtml('❓', 'QUIZ')}${asker(esc(it.q))}${codeBlock(it.code, P.t.lang)}
+  const r = playerShell(`<div class="card pop">${tagHtml('❓', 'QUIZ')}${asker(esc(it.q))}${codeBlock(it.code, (it._t || P.t).lang)}
     <div class="opts">${order.map((i, n) => `<button class="opt" data-i="${i}" style="--d:${n * 50}ms"><kbd>${n + 1}</kbd><span>${esc(it.o[i])}</span></button>`).join('')}</div></div>`,
     `<button class="btn primary wide" id="chk" disabled>Check</button>`);
   let sel = null;
@@ -475,7 +498,7 @@ function pLab(it) {
     <div class="links">${it.links.map(([n, u]) => `<a class="btn ghost" href="${u}" target="_blank" rel="noopener">${esc(n)} <span>↗</span></a>`).join('')}</div>
     <h3>Mission checklist <small class="muted">+2 💎 per step</small></h3><div class="steps">${it.steps.map((s, i) => `<label class="step"><input type="checkbox" data-s="${i}" ${(S['lab_' + it._k] || []).includes(i) ? 'checked' : ''}><span>${esc(s)}</span></label>`).join('')}</div>
     <p class="muted">You can finish this lesson now and come back to the mission any time — ticks are saved.</p></div>`, `<button class="btn primary wide" id="nx">Continue →</button>`);
-  r.querySelectorAll('[data-s]').forEach(c => c.onchange = () => { const k = 'lab_' + it._k; S[k] = [...r.querySelectorAll('[data-s]:checked')].map(x => +x.dataset.s); if (c.checked) { SFX.coin(); S.gems += 2; flyXP('+2 💎'); } save(); });
+  r.querySelectorAll('[data-s]').forEach(c => c.onchange = () => { const k = 'lab_' + it._k; S[k] = [...r.querySelectorAll('[data-s]:checked')].map(x => +x.dataset.s); const pk = k + ':' + c.dataset.s; if (c.checked && !S.labPaid.includes(pk)) { S.labPaid.push(pk); SFX.coin(); S.gems += 2; flyXP('+2 💎'); } save(); });
   $('#nx', r).onclick = () => { SFX.tap(); next(); };
 }
 
@@ -516,7 +539,9 @@ function pCode(it) {
   $('#hint', r).onclick = () => { SFX.tap(); con.innerHTML = `<span class="hint">💡 ${esc(it.hint || 'Read the question again, step by step.')}</span>`; };
   $('#sol', r).onclick = () => { SFX.tap(); if (confirm('Show the solution? (You can study it, then type it yourself.)')) { ed.value = it.sol; fit(); con.innerHTML = '<span class="hint">Study it, then tap Submit. Try to retype it from memory next time!</span>'; } };
   const loading = msg => { con.innerHTML = `<span class="muted spin">⏳ ${msg}</span>`; };
+  let busy = false;
   async function exec(submit) {
+    if (busy || r.dataset.done) return; busy = true;
     SFX.run(); const code = ed.value;
     try {
       if (lang === 'py') {
@@ -559,12 +584,13 @@ function pCode(it) {
         }
         return show(!errs.length, errs.length ? `<pre class="err">${esc(errs.join('\n'))}</pre>` : '<pre class="okk">✓ Looks perfect</pre>', true);
       }
-    } catch (e) { show(null, `<pre class="err">${esc(e.message)}</pre>`); }
+    } catch (e) { show(null, `<pre class="err">${esc(e.message)}</pre>`); } finally { busy = false; }
   }
   function show(ok, html, submit) {
+    if (!r.isConnected) return; // user navigated away while it was running
     con.innerHTML = html;
     if (!submit || ok === null) return;
-    if (ok) { S.codeSolved++; qInc('code'); delete S['draft_' + it._k]; save(); r.querySelectorAll('#run,#sub').forEach(b => b.disabled = true); feedback(true, it); }
+    if (ok) { r.dataset.done = 1; S.codeSolved++; qInc('code'); delete S['draft_' + it._k]; save(); r.querySelectorAll('#run,#sub').forEach(b => b.disabled = true); feedback(true, it); }
     else {
       fails++; SFX.wrong(); flash('bad'); P.combo = 0; const cb = $('.combo'); if (cb) cb.classList.remove('on', 'hot'); if (!S.wrong.includes(it._k)) { S.wrong.push(it._k); save(); }
       if (fails === 1) P.mistakes++;
@@ -582,13 +608,13 @@ function finishLesson() {
   const bonus = perfect ? 15 : 5, gems = perfect ? 10 : 5, total = P.xp + bonus;
   const secs = Math.round((Date.now() - P.t0) / 1000);
   const dayBefore = S.daily[today()] || 0;
-  S.xp += total; S.gems += gems; S.daily[today()] = dayBefore + total;
+  S.xp += total; S.gems += gems; S.daily[today()] = dayBefore + total; touchStreak();
   if (!P.review) { const prev = S.done[P.l.id]; S.done[P.l.id] = { perfect: perfect || (prev && prev.perfect), at: Date.now() }; qInc('lessons'); if (perfect) qInc('perfect'); }
   if (perfect && !P.review) S.perfect++;
   const after = lvlOf(S.xp); save(); checkBadges(); payQuests(1600);
   SFX.complete(); confetti();
   const goalHit = dayBefore < DAILY_GOAL && S.daily[today()] >= DAILY_GOAL;
-  const acc = Math.round(100 * (P.items.length - P.mistakes) / Math.max(1, P.items.length));
+  const acc = P.right + P.mistakes ? Math.round(100 * P.right / (P.right + P.mistakes)) : 100;
   const d = document.createElement('div'); d.id = 'app'; d.className = 'player'; d.style.setProperty('--c', P.t.color);
   d.innerHTML = `<main class="pbody done-screen">
     <div class="rays"></div>
@@ -606,7 +632,7 @@ function finishLesson() {
     <div class="streakbox">🔥 ${S.streak}-day streak</div>
   </main><footer class="pfoot"><button class="btn primary wide" id="nx">Continue →</button></footer>`;
   $('#app').replaceWith(d);
-  setTimeout(() => countUp($('#cx'), total), 300);
+  setTimeout(() => { const cx = $('#cx'); if (cx) countUp(cx, total); }, 300);
   if (after > before) setTimeout(() => { SFX.levelup(); confetti(200); }, 1200);
   $('#nx').onclick = () => {
     SFX.tap();
@@ -619,7 +645,7 @@ function finishLesson() {
 // ---------- other tabs ----------
 function renderProfile() {
   const l = lvlOf(S.xp), lessons = Object.keys(S.done).length, totalL = COURSE.tracks.reduce((a, t) => a + t.lessons.length, 0);
-  const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(Date.now() - (6 - i) * 864e5); const k = d.toLocaleDateString('en-CA'); return [d.toLocaleDateString('en', { weekday: 'narrow' }), S.daily[k] || 0]; });
+  const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - (6 - i)); const k = d.toLocaleDateString('en-CA'); return [d.toLocaleDateString('en', { weekday: 'narrow' }), S.daily[k] || 0]; });
   const mx = Math.max(DAILY_GOAL, ...week.map(w => w[1]));
   const root = shell(`
     <section class="hero pro"><div class="mascot-wrap">${bot('happy', 110)}</div><div><div class="rank">${rankOf(l)}</div><div class="lvl">Level ${l}</div><small class="muted">Tap a hat in the Shop to dress me up!</small></div></section>
@@ -640,7 +666,7 @@ function renderProfile() {
     <p class="tip">Progress is saved on this device. Use Back up/Restore to move it between phone and PC.</p>`);
   $('#s1', root).onclick = () => { S.sound = !S.sound; save(); SFX.tap(); render(); };
   $('#exp', root).onclick = async () => { const c = btoa(unescape(encodeURIComponent(JSON.stringify(S)))); try { await navigator.clipboard.writeText(c); toast('📋 Backup code copied! Paste it somewhere safe.'); } catch (e) { prompt('Copy this backup code:', c); } };
-  $('#imp', root).onclick = () => { const c = prompt('Paste your backup code:'); if (!c) return; try { Object.assign(S, JSON.parse(decodeURIComponent(escape(atob(c.trim()))))); save(); SFX.coin(); toast('✅ Progress restored'); render(); } catch (e) { toast("❌ That code didn't work"); } };
+  $('#imp', root).onclick = () => { const c = prompt('Paste your backup code:'); if (!c) return; let o; try { o = JSON.parse(decodeURIComponent(escape(atob(c.trim())))); } catch (e) {} if (!o || typeof o !== 'object' || Array.isArray(o) || !('xp' in o)) return toast("❌ That code didn't work"); const n = normalize(o); Object.keys(S).forEach(k => delete S[k]); Object.assign(S, n); save(); SFX.coin(); toast('✅ Progress restored'); render(); };
   $('#rst', root).onclick = () => { if (confirm('Erase ALL progress? This cannot be undone.')) { localStorage.removeItem(KEY); location.reload(); } };
 }
 function renderBadges() {
