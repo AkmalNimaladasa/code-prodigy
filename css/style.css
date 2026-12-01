@@ -312,3 +312,17 @@ pre.code{background:#0a0e24;border:2px solid #ffffff14;border-radius:16px;paddin
 :focus-visible{outline:3px solid var(--blue);outline-offset:2px}
 @media(min-width:900px){.pbody,.ptop,.pfoot{max-width:760px;margin-left:auto;margin-right:auto;width:100%}#app.player{max-width:none}.pfoot{border-radius:20px 20px 0 0}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
+/* account / login */
+.acct-h{display:flex;gap:12px;align-items:center}.acct-h>div{display:flex;flex-direction:column;min-width:0}.acct-h b{overflow-wrap:anywhere}.acct-ic{font-size:30px}
+.acct .row2{display:flex;gap:10px;margin-top:14px}.acct .list{margin:12px -16px -16px;border-top:1px solid #ffffff10}
+.auth{position:relative;text-align:center;margin-top:12px}.auth h2{margin:6px 0 4px;font-family:var(--disp)}.auth>p{margin:0 0 16px}
+.auth .back{position:absolute;left:10px;top:10px;width:40px;height:40px;border-radius:12px;background:#ffffff0d;border:0;font-size:20px;cursor:pointer}
+.auth-bot{display:flex;justify-content:center}
+.auth form{display:flex;flex-direction:column;gap:14px;text-align:left}
+.fld{display:flex;flex-direction:column;gap:6px}.fld>span:first-child{font-size:14px;color:var(--mut)}
+.fld input{width:100%;padding:14px;border-radius:14px;border:2px solid var(--line);background:#0b0f2a;font-size:17px;outline:none}
+.fld input:focus{border-color:var(--blue)}.fld input.code{font:600 26px var(--mono);letter-spacing:8px;text-align:center}
+.pwrap{position:relative;display:block}.pwrap input{padding-right:52px}.eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font-size:20px;padding:8px;cursor:pointer}
+.auth .links{display:flex;flex-direction:column;align-items:center;gap:10px;font-size:15px}.auth .links a,.lnk{color:var(--blue);background:none;border:0;cursor:pointer;text-decoration:none;font-weight:700;padding:4px}
+.auth .err{color:var(--red);min-height:1.2em;margin:0;text-align:center;font-size:15px}

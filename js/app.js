@@ -25,7 +25,11 @@ function normalize(o) {
 }
 let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
 const S = normalize(saved);
-const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+const Cloud = window.Cloud || null;
+let lastJ = '';
+// save locally every time; when logged in, also queue a cloud sync (only if something changed)
+const save = () => { const j = JSON.stringify(S); if (j === lastJ) return; lastJ = j; localStorage.setItem(KEY, j); if (Cloud && Cloud.user) Cloud.queue(S); };
+const replaceState = o => { const n = normalize(o); Object.keys(S).forEach(k => delete S[k]); Object.assign(S, n); lastJ = JSON.stringify(S); localStorage.setItem(KEY, lastJ); };
 const lvlOf = xp => Math.floor(Math.sqrt(xp / 40)) + 1;
 const lvlXp = l => 40 * (l - 1) * (l - 1);
 const RANKS = [[1, 'Newbie 🐣'], [3, 'Script Kiddie 🧒'], [6, 'Junior Dev 💻'], [10, 'Developer ⚙️'], [15, 'Senior Engineer 🛠️'], [21, 'Staff Engineer 🏛️'], [28, 'AI Engineer 🤖'], [36, 'Principal 🧠'], [45, 'Prodigy ⚡'], [60, 'Legend 👑']];
@@ -236,6 +240,7 @@ function render() {
   if (h.startsWith('track/')) return renderTrack(h.slice(6));
   if (h.startsWith('play/')) return startLesson(h.slice(5));
   if (h === 'review') return startReview();
+  if (h === 'account' || h.startsWith('account?')) { tab = 'profile'; return renderAccount(); }
   tab = ['profile', 'badges', 'shop'].includes(h) ? h : 'learn';
   ({ learn: renderHome, profile: renderProfile, badges: renderBadges, shop: renderShop })[tab]();
 }
@@ -655,6 +660,8 @@ function renderProfile() {
     </div>
     <div class="sec-h"><h2>This week</h2></div>
     <div class="chart card">${week.map(([d, v]) => `<div><em>${v || ''}</em><i style="height:${v / mx * 100}%" class="${v >= DAILY_GOAL ? 'hit' : ''}"></i><small>${d}</small></div>`).join('')}</div>
+    <div class="sec-h"><h2>Account</h2></div>
+    ${accountCard()}
     <div class="sec-h"><h2>Settings</h2></div>
     <div class="list card">
       <button class="li" id="s1">${S.sound ? '🔊 Sound effects: ON' : '🔇 Sound effects: OFF'}</button>
@@ -663,12 +670,87 @@ function renderProfile() {
       <a class="li" href="https://github.com/AkmalNimaladasa/code-prodigy" target="_blank">⭐ Source on GitHub</a>
       <button class="li danger" id="rst">🗑️ Reset all progress</button>
     </div>
-    <p class="tip">Progress is saved on this device. Use Back up/Restore to move it between phone and PC.</p>`);
+    <p class="tip">${Cloud && Cloud.user ? 'Progress is saved to your account and on this device.' : 'Progress is saved on this device only. Create a free account to keep it safe and use it on any phone or PC.'}</p>`);
+  bindAccountCard(root);
   $('#s1', root).onclick = () => { S.sound = !S.sound; save(); SFX.tap(); render(); };
   $('#exp', root).onclick = async () => { const c = btoa(unescape(encodeURIComponent(JSON.stringify(S)))); try { await navigator.clipboard.writeText(c); toast('📋 Backup code copied! Paste it somewhere safe.'); } catch (e) { prompt('Copy this backup code:', c); } };
-  $('#imp', root).onclick = () => { const c = prompt('Paste your backup code:'); if (!c) return; let o; try { o = JSON.parse(decodeURIComponent(escape(atob(c.trim())))); } catch (e) {} if (!o || typeof o !== 'object' || Array.isArray(o) || !('xp' in o)) return toast("❌ That code didn't work"); const n = normalize(o); Object.keys(S).forEach(k => delete S[k]); Object.assign(S, n); save(); SFX.coin(); toast('✅ Progress restored'); render(); };
-  $('#rst', root).onclick = () => { if (confirm('Erase ALL progress? This cannot be undone.')) { localStorage.removeItem(KEY); location.reload(); } };
+  $('#imp', root).onclick = () => { const c = prompt('Paste your backup code:'); if (!c) return; let o; try { o = JSON.parse(decodeURIComponent(escape(atob(c.trim())))); } catch (e) {} if (!o || typeof o !== 'object' || Array.isArray(o) || !('xp' in o)) return toast("❌ That code didn't work"); const n = normalize(o); Object.keys(S).forEach(k => delete S[k]); Object.assign(S, n); save(); if (Cloud && Cloud.user) Cloud.replace(S).catch(() => {}); SFX.coin(); toast('✅ Progress restored'); render(); };
+  $('#rst', root).onclick = async () => { if (!confirm(Cloud && Cloud.user ? 'Erase ALL progress on this device AND in your account? This cannot be undone.' : 'Erase ALL progress? This cannot be undone.')) return; if (Cloud && Cloud.user) { try { await Cloud.replace(DEFAULTS()); } catch (e) { return toast('❌ ' + esc(e.message)); } } localStorage.removeItem(KEY); location.reload(); };
 }
+// ---------- account (email + password; emailed 6-digit code to reset password) ----------
+const ago = t => { if (!t) return 'not yet'; const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
+function accountCard() {
+  if (!Cloud) return '<div class="card acct"><p class="muted">Accounts are unavailable right now.</p></div>';
+  const u = Cloud.user;
+  if (!u) return `<div class="card acct"><div class="acct-h"><span class="acct-ic">☁️</span><div><b>Save your progress</b><small class="muted">Free account. Never lose your XP, streak and lessons, and pick up on any device.</small></div></div>
+    <div class="row2"><button class="btn primary grow" data-h="account?signup">Create account</button><button class="btn ghost grow" data-h="account?login">Log in</button></div></div>`;
+  return `<div class="card acct"><div class="acct-h"><span class="acct-ic">✅</span><div><b>${esc(u.email)}</b><small class="muted" id="syncst">${Cloud.lastError && Cloud.dirty ? '⚠️ Not synced yet: ' + esc(Cloud.lastError) : 'Synced ' + ago(Cloud.lastSync)}</small></div></div>
+    <div class="list"><button class="li" id="syn">🔄 Sync now</button><button class="li" data-h="account?change">🔑 Change password</button><button class="li" id="out">🚪 Log out</button><button class="li danger" id="del">🗑️ Delete account</button></div></div>`;
+}
+function bindAccountCard(root) {
+  root.querySelectorAll('[data-h]').forEach(b => b.onclick = () => { SFX.tap(); go(b.dataset.h); });
+  if (!Cloud || !Cloud.user) return;
+  $('#syn', root).onclick = async () => { const st = $('#syncst'); st.textContent = 'Syncing…'; try { await Cloud.syncNow(S); toast('☁️ Progress synced'); } catch (e) { toast('❌ ' + esc(e.message)); } render(); };
+  $('#out', root).onclick = async () => {
+    if (!confirm('Log out? Your progress stays in your account, and this device goes back to a fresh guest game.')) return;
+    try { await Cloud.syncNow(S); } catch (e) { if (!confirm("Your latest progress couldn't be saved to your account (" + e.message + '). Log out anyway and lose it?')) return; }
+    await Cloud.logOut(); localStorage.removeItem(KEY); location.hash = ''; location.reload();
+  };
+  $('#del', root).onclick = async () => {
+    const pw = prompt('Delete your account and its saved progress? Enter your password to confirm.'); if (!pw) return;
+    try { await Cloud.deleteAccount(pw); toast('Account deleted. Your progress is still on this device.'); render(); } catch (e) { toast('❌ ' + esc(e.message)); }
+  };
+}
+function renderAccount() {
+  const [, q = ''] = location.hash.split('?'); const [mode0, pre = ''] = q.split('&e=');
+  let mode = ['login', 'signup', 'forgot', 'reset', 'change'].includes(mode0) ? mode0 : 'login';
+  if (Cloud && Cloud.user && mode !== 'change' && mode !== 'reset') return go('profile');
+  if (mode === 'change' && !(Cloud && Cloud.user)) mode = 'login';
+  const email0 = decodeURIComponent(pre || '');
+  const T = { login: ['Welcome back! 👋', 'Log in to load your progress.'], signup: ['Create your account', "Your progress on this device will be saved to it. No email verification needed."], forgot: ['Forgot password?', "Enter your email and we'll send you a 6-digit code."], reset: ['Check your email 📬', 'Enter the 6-digit code we sent and choose a new password. The code works for 15 minutes.'], change: ['Change password', "We'll email a 6-digit code to " + esc(Cloud && Cloud.user ? Cloud.user.email : '') + ' to confirm it\'s you.'] }[mode];
+  const em = `<label class="fld"><span>Email</span><input id="em" type="email" autocomplete="email" inputmode="email" required value="${esc(email0)}" placeholder="you@example.com"></label>`;
+  const pw = (lbl, ac) => `<label class="fld"><span>${lbl}</span><span class="pwrap"><input id="pw" type="password" autocomplete="${ac}" required minlength="${ac === 'new-password' ? 8 : 1}" placeholder="${ac === 'new-password' ? 'At least 8 characters' : ''}"><button type="button" class="eye" id="eye" aria-label="Show password">👁️</button></span></label>`;
+  const code = `<label class="fld"><span>6-digit code</span><input id="cd" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="123456" class="code"></label>`;
+  const body = {
+    login: em + pw('Password', 'current-password') + `<button class="btn primary wide" type="submit">Log in</button><div class="links"><a href="#account?forgot">Forgot password?</a><a href="#account?signup">New here? Create account</a></div>`,
+    signup: em + pw('Password', 'new-password') + `<button class="btn primary wide" type="submit">Create account</button><div class="links"><a href="#account?login">Already have an account? Log in</a></div>`,
+    forgot: em + `<button class="btn primary wide" type="submit">Send code</button><div class="links"><a href="#account?reset${email0 ? '&e=' + encodeURIComponent(email0) : ''}">I already have a code</a><a href="#account?login">Back to log in</a></div>`,
+    reset: em + code + pw('New password', 'new-password') + `<button class="btn primary wide" type="submit">Reset password & log in</button><div class="links"><button type="button" class="lnk" id="resend">Send a new code</button><a href="#account?login">Back to log in</a></div>`,
+    change: `<button class="btn primary wide" type="submit">Email me a code</button><div class="links"><a href="#profile">Cancel</a></div>`
+  }[mode];
+  const root = shell(`<section class="card auth"><button class="back" data-h="profile" aria-label="Back">←</button>
+    <div class="auth-bot">${bot(mode === 'reset' ? 'wow' : 'happy', 80)}</div><h2>${T[0]}</h2><p class="muted">${T[1]}</p>
+    <form id="af" novalidate>${body}<p class="err" id="er" role="alert"></p></form></section>`);
+  root.querySelectorAll('[data-h]').forEach(b => b.onclick = () => go(b.dataset.h));
+  const eye = $('#eye', root); if (eye) eye.onclick = () => { const i = $('#pw', root); i.type = i.type === 'password' ? 'text' : 'password'; };
+  const er = $('#er', root), f = $('#af', root), btn = f.querySelector('[type=submit]');
+  const val = id => ($('#' + id, root) || {}).value || '';
+  const fail = m => { er.textContent = m; SFX.wrong(); };
+  const sendCode = async email => { await Cloud.sendResetCode(email); toast('📬 Code sent to ' + esc(email) + '. Check spam too.'); };
+  const rs = $('#resend', root); if (rs) rs.onclick = async () => { const e = val('em').trim(); if (!/^\S+@\S+\.\S+$/.test(e)) return fail('Enter your email first.'); try { await sendCode(e); } catch (x) { fail(x.message); } };
+  f.onsubmit = async ev => {
+    ev.preventDefault(); er.textContent = '';
+    if (!Cloud) return fail('Accounts are unavailable right now.');
+    const email = mode === 'change' ? Cloud.user.email : val('em').trim().toLowerCase(), p = val('pw');
+    if (!/^\S+@\S+\.\S+$/.test(email)) return fail('Enter a valid email address.');
+    if ((mode === 'signup' || mode === 'reset') && p.length < 8) return fail('Password must be at least 8 characters.');
+    if (mode === 'login' && !p) return fail('Enter your password.');
+    if (mode === 'reset' && !/^\d{6}$/.test(val('cd').trim())) return fail('Enter the 6-digit code from the email.');
+    btn.disabled = true; const label = btn.textContent; btn.textContent = 'Please wait…';
+    try {
+      if (mode === 'forgot' || mode === 'change') { await sendCode(email); return go('account?reset&e=' + encodeURIComponent(email)); }
+      if (mode === 'signup') await Cloud.signUp(email, p);
+      else if (mode === 'login') await Cloud.logIn(email, p);
+      else await Cloud.resetPassword(email, val('cd').trim(), p);
+      try { await Cloud.syncNow(S); } catch (e) { toast('⚠️ Logged in, but sync failed: ' + esc(e.message)); }
+      SFX.coin(); confetti(60);
+      toast(mode === 'signup' ? '🎉 Account created! Your progress is saved.' : mode === 'reset' ? '🔑 Password changed. You are logged in.' : '☁️ Welcome back! Progress loaded.');
+      go('profile');
+    } catch (x) { fail(x.message); }
+    finally { if (document.body.contains(btn)) { btn.disabled = false; btn.textContent = label; } }
+  };
+}
+
 function renderBadges() {
   shell(`<div class="sec-h"><h2>Badges</h2><span class="muted">${S.badges.length}/${BADGES.length} · +25 💎 each</span></div>
     <div class="bar big"><i style="width:${S.badges.length / BADGES.length * 100}%;background:var(--gold)"></i></div>
@@ -705,6 +787,16 @@ addEventListener('keydown', e => {
   if (e.key === 'Enter') { const b = $('#nx') || $('#chk:not([disabled])'); if (b) { e.preventDefault(); b.click(); return; } }
   if (keyHandler && $('.opt')) keyHandler(e);
 });
+
+// cloud sync: apply merged progress from the account; sync on open and when the app comes back to the front
+if (Cloud) {
+  Cloud.setApply(d => { replaceState(d); if (!document.body.classList.contains('in-player')) render(); });
+  Cloud.onChange(() => { const st = $('#syncst'); if (st && Cloud.user) st.textContent = Cloud.lastError && Cloud.dirty ? '⚠️ Not synced yet: ' + Cloud.lastError : 'Synced ' + ago(Cloud.lastSync); });
+  let lastPull = 0;
+  const pullSoon = () => { if (!Cloud.user || Date.now() - lastPull < 60000) return; lastPull = Date.now(); Cloud.syncNow(S).catch(() => {}); };
+  addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullSoon(); });
+  setTimeout(pullSoon, 300);
+}
 
 render();
 
